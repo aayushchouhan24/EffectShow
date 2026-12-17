@@ -78,17 +78,38 @@ video.muted = true
 video.style.display = 'none' // Hide from DOM, WebGL will render it
 document.body.appendChild(video)
 
-if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-  navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1920 }, height: { ideal: 1080 } } })
-    .then((stream) => {
-      video.srcObject = stream
-    })
-    .catch((error) => {
-      console.error('Error accessing webcam:', error)
-    })
-} else {
-  console.error('getUserMedia is not supported by this browser.')
+// Camera status overlay: shown until frames arrive, with a retry when access fails
+const camStatus = document.createElement('div')
+camStatus.style.cssText = 'position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#fff;font:700 18px system-ui,sans-serif;z-index:2;pointer-events:none'
+container.appendChild(camStatus)
+const setCamStatus = (msg, retry) => {
+  camStatus.style.display = msg ? 'grid' : 'none'
+  camStatus.innerHTML = msg ? `<div><p style="margin:0 0 14px">${msg}</p>${retry ? '<button style="pointer-events:auto;padding:10px 18px;font:inherit;cursor:pointer;background:#ffd400;border:3px solid #000">Try again</button>' : ''}</div>` : ''
+  camStatus.querySelector('button')?.addEventListener('click', startCamera)
 }
+
+let stream = null
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setCamStatus('This browser can\'t open the camera. Try Chrome or Edge over HTTPS.', false)
+    return
+  }
+  setCamStatus('Waiting for camera permission…', false)
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1920 }, height: { ideal: 1080 } } })
+    video.srcObject = stream
+    await video.play().catch(() => {}) // autoplay is muted, so this only fails if the element was torn down
+    setCamStatus('')
+  } catch (error) {
+    console.error('Error accessing webcam:', error)
+    const why = error.name === 'NotAllowedError' ? 'Camera access was blocked. Allow the camera for this site (check the address bar and any shields/blocker), then try again.'
+      : error.name === 'NotReadableError' ? 'The camera is busy in another app. Close it, then try again.'
+      : error.name === 'NotFoundError' ? 'No camera found. Plug one in, then try again.'
+      : 'Couldn\'t start the camera (' + error.name + ').'
+    setCamStatus(why, true)
+  }
+}
+startCamera()
 
 // Scene setup
 const scene = new THREE.Scene()
@@ -446,7 +467,7 @@ randomizeEffects()
 
 // Resize handler
 const handleResize = () => {
-  if (!container) return
+  if (!container || !container.clientWidth || !container.clientHeight) return
   const width = container.clientWidth
   const height = container.clientHeight
   renderer.setSize(width, height)
@@ -454,7 +475,9 @@ const handleResize = () => {
   camera.aspect = width / height
   camera.updateProjectionMatrix()
 }
-window.addEventListener('resize', handleResize)
+// the panel can change size without a window resize (layout, fonts), so watch the container itself
+const resizeObserver = new ResizeObserver(handleResize)
+resizeObserver.observe(container)
 
 // Animation loop
 const clock = new THREE.Clock()
@@ -992,8 +1015,16 @@ return {
   getCurrentEffects: () => currentEffects,
   setOnEffectsChanged: (cb) => { onEffectsChangedCallback = cb },
   destroy: () => {
-      window.removeEventListener('resize', handleResize)
+      renderer.setAnimationLoop(null)
+      resizeObserver.disconnect()
+      document.removeEventListener('click', autoPlayHandler)
+      document.removeEventListener('touchstart', autoPlayHandler)
+      stream?.getTracks().forEach((t) => t.stop())
+      video.remove()
+      audioElement?.pause()
+      camStatus.remove()
       container.removeChild(renderer.domElement)
+      renderer.dispose()
   }
 }
 
